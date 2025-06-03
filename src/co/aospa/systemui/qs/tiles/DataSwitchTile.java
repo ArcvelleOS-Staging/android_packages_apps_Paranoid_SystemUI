@@ -4,23 +4,19 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.os.AsyncTask;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemProperties;
 import android.provider.Settings;
-import android.telephony.PhoneStateListener;
+import android.service.quicksettings.Tile;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
-import android.text.TextUtils;
 import android.util.Log;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 
 import com.android.internal.logging.MetricsLogger;
-import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.TelephonyIntents;
 import com.android.systemui.SysUIToast;
 import com.android.systemui.animation.Expandable;
@@ -36,6 +32,7 @@ import com.android.systemui.qs.logging.QSLogger;
 import com.android.systemui.qs.tileimpl.QSTileImpl;
 import com.android.systemui.R;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import javax.inject.Inject;
@@ -46,25 +43,14 @@ public class DataSwitchTile extends QSTileImpl<BooleanState> {
     private final SubscriptionManager mSubscriptionManager;
     private final TelephonyManager mTelephonyManager;
 
-    BroadcastReceiver mSimReceiver = new BroadcastReceiver() {
-        public void onReceive(Context context, Intent intent) {
-            Log.d(TAG, "mSimReceiver:onReceive");
-            refreshState();
-        }
-    };
-
-    private boolean mCanSwitch = true;
-
-    private final PhoneStateListener mPhoneStateListener = new PhoneStateListener() {
+    private final BroadcastReceiver mStateReceiver = new BroadcastReceiver() {
         @Override
-        public void onCallStateChanged(int state, String incomingNumber) {
-            mCanSwitch = mTelephonyManager.getCallState() == TelephonyManager.CALL_STATE_IDLE;
+        public void onReceive(Context context, Intent intent) {
             refreshState();
         }
     };
 
-    private boolean mRegistered = false;
-    private int mSimCount = 0;
+    private boolean mRegistered;
 
     @Inject
     public DataSwitchTile(
@@ -98,58 +84,53 @@ public class DataSwitchTile extends QSTileImpl<BooleanState> {
 
     @Override
     public void handleSetListening(boolean listening) {
-        if (listening) {
-            if (!mRegistered) {
-                IntentFilter filter = new IntentFilter();
-                filter.addAction(TelephonyIntents.ACTION_SIM_STATE_CHANGED);
-                mContext.registerReceiver(mSimReceiver, filter);
-                mTelephonyManager.listen(mPhoneStateListener, PhoneStateListener.LISTEN_CALL_STATE);
-                mRegistered = true;
-            }
+        if (listening && !mRegistered) {
+            IntentFilter filter = new IntentFilter(TelephonyIntents.ACTION_SIM_STATE_CHANGED);
+            filter.addAction(TelephonyIntents.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED);
+            filter.addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED);
+            mContext.registerReceiver(mStateReceiver, filter, null, mHandler);
+            mRegistered = true;
             refreshState();
-        } else if (mRegistered) {
-            mContext.unregisterReceiver(mSimReceiver);
-            mTelephonyManager.listen(mPhoneStateListener, PhoneStateListener.LISTEN_NONE);
+        } else if (!listening && mRegistered) {
+            mContext.unregisterReceiver(mStateReceiver);
             mRegistered = false;
         }
     }
 
-    private void updateSimCount() {
-        String simState = SystemProperties.get("gsm.sim.state");
-        Log.d(TAG, "DataSwitchTile:updateSimCount:simState=" + simState);
-        mSimCount = 0;
-        try {
-            String[] sims = TextUtils.split(simState, ",");
-            for (String sim : sims) {
-                if (!sim.isEmpty() && !sim.equalsIgnoreCase(
-                        IccCardConstants.INTENT_VALUE_ICC_ABSENT) && !sim.equalsIgnoreCase(
-                        IccCardConstants.INTENT_VALUE_ICC_NOT_READY)) {
-                    mSimCount++;
+    private List<SubscriptionInfo> getDataSubscriptions() {
+        List<SubscriptionInfo> subscriptions = mSubscriptionManager.getActiveSubscriptionInfoList(
+                true);
+        List<SubscriptionInfo> selectable = new ArrayList<>();
+        if (subscriptions != null) {
+            for (SubscriptionInfo subscription : subscriptions) {
+                if (!subscription.isOpportunistic()) {
+                    selectable.add(subscription);
                 }
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Error to parse sim state");
         }
-        Log.d(TAG, "DataSwitchTile:updateSimCount:mSimCount=" + mSimCount);
+        return selectable;
     }
 
     @Override
     public void handleClick(@Nullable Expandable expandable) {
-        if (!mCanSwitch) {
-            Log.d(TAG, "Call state=" + mTelephonyManager.getCallState());
-        } else if (mSimCount == 0) {
-            Log.d(TAG, "handleClick:no sim card");
-            SysUIToast.makeText(mContext, mContext.getString(R.string.qs_data_switch_toast_0),
-                    Toast.LENGTH_LONG).show();
-        } else if (mSimCount == 1) {
-            Log.d(TAG, "handleClick:only one sim card");
-            SysUIToast.makeText(mContext, mContext.getString(R.string.qs_data_switch_toast_1),
-                    Toast.LENGTH_LONG).show();
-        } else {
-            AsyncTask.execute(() -> {
-                toggleMobileDataEnabled();
-                refreshState();
-            });
+        if (mTelephonyManager.getCallState() != TelephonyManager.CALL_STATE_IDLE) {
+            return;
+        }
+
+        List<SubscriptionInfo> subscriptions = getDataSubscriptions();
+        if (subscriptions.size() < 2) {
+            int message = subscriptions.isEmpty() ? R.string.qs_data_switch_toast_0
+                    : R.string.qs_data_switch_toast_1;
+            SysUIToast.makeText(mContext, mContext.getString(message), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        try {
+            switchDataSubscription(subscriptions);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Couldn't switch the default data SIM", e);
+        } finally {
+            refreshState();
         }
     }
 
@@ -165,80 +146,87 @@ public class DataSwitchTile extends QSTileImpl<BooleanState> {
 
     @Override
     protected void handleUpdateState(BooleanState state, Object arg) {
-        boolean activeSIMZero;
-        if (arg == null) {
-            int defaultPhoneId = SubscriptionManager.getPhoneId(
-                    SubscriptionManager.getDefaultDataSubscriptionId());
-            Log.d(TAG, "default data phone id=" + defaultPhoneId);
-            activeSIMZero = defaultPhoneId == 0;
-        } else {
-            activeSIMZero = (Boolean) arg;
-        }
-        updateSimCount();
-        switch (mSimCount) {
-            case 1:
-                state.icon = ResourceIcon.get(activeSIMZero ? R.drawable.ic_qs_data_switch_1
-                        : R.drawable.ic_qs_data_switch_2);
-                state.secondaryLabel = mContext.getString(
-                        activeSIMZero ? R.string.qs_data_switch_text_1
-                                : R.string.qs_data_switch_text_2);
-                state.value = false;
-                break;
-            case 2:
-                state.icon = ResourceIcon.get(activeSIMZero ? R.drawable.ic_qs_data_switch_1
-                        : R.drawable.ic_qs_data_switch_2);
-                state.secondaryLabel = mContext.getString(
-                        activeSIMZero ? R.string.qs_data_switch_text_1
-                                : R.string.qs_data_switch_text_2);
-                state.value = true;
-                break;
-            default:
-                state.icon = ResourceIcon.get(R.drawable.ic_qs_data_switch_1);
-                state.secondaryLabel = mContext.getString(R.string.qs_data_switch_text_1);
-                state.value = false;
-                break;
-        }
-
-        if (mSimCount < 2) {
-            state.state = 0;
-        } else if (!mCanSwitch) {
-            state.state = 0;
-            Log.d(TAG, "call state isn't idle, set to unavailable.");
-        } else {
-            state.state = state.value ? 2 : 1;
-        }
-
-        state.label = mContext.getString(R.string.qs_data_switch_label);
+        int defaultPhoneId = SubscriptionManager.getPhoneId(
+                SubscriptionManager.getDefaultDataSubscriptionId());
+        boolean isFirstSim = defaultPhoneId <= 0;
+        state.icon = ResourceIcon.get(isFirstSim ? R.drawable.ic_qs_data_switch_1
+                : R.drawable.ic_qs_data_switch_2);
+        state.label = getTileLabel();
+        state.secondaryLabel = mContext.getString(isFirstSim ? R.string.qs_data_switch_text_1
+                : R.string.qs_data_switch_text_2);
         state.contentDescription = mContext.getString(
-                activeSIMZero ? R.string.qs_data_switch_changed_1
-                        : R.string.qs_data_switch_changed_2);
+                isFirstSim ? R.string.qs_data_switch_changed_1 : R.string.qs_data_switch_changed_2);
+        state.value = getDataSubscriptions().size() >= 2
+                && mTelephonyManager.getCallState() == TelephonyManager.CALL_STATE_IDLE;
+        state.state = state.value ? Tile.STATE_ACTIVE : Tile.STATE_UNAVAILABLE;
     }
 
-    /**
-     * Set whether to enable data for {@code subId}, also whether to disable data for other
-     * subscription
-     */
-    private void toggleMobileDataEnabled() {
-        // Get opposite slot 2 ^ 3 = 1, 1 ^ 3 = 2
-        int subId = SubscriptionManager.getDefaultDataSubscriptionId() ^ 3;
-        final TelephonyManager telephonyManager =
-                mTelephonyManager.createForSubscriptionId(subId);
-        telephonyManager.setDataEnabled(true);
-        mSubscriptionManager.setDefaultDataSubId(subId);
-        Settings.Global.putInt(mContext.getContentResolver(), SETTING_USER_PREF_DATA_SUB, subId);
-        Log.d(TAG, "Enabled subID: " + subId);
+    private void switchDataSubscription(List<SubscriptionInfo> subscriptions) {
+        int currentSubId = SubscriptionManager.getDefaultDataSubscriptionId();
+        int currentIndex = 0;
+        while (currentIndex < subscriptions.size()
+                && subscriptions.get(currentIndex).getSubscriptionId() != currentSubId) {
+            currentIndex++;
+        }
 
-        List<SubscriptionInfo> subInfoList = mSubscriptionManager.getActiveSubscriptionInfoList(
-                true);
-        if (subInfoList != null) {
-            for (SubscriptionInfo subInfo : subInfoList) {
-                // We never disable mobile data for opportunistic subscriptions.
-                if (subInfo.getSubscriptionId() != subId && !subInfo.isOpportunistic()) {
-                    mTelephonyManager.createForSubscriptionId(
-                            subInfo.getSubscriptionId()).setDataEnabled(false);
-                    Log.d(TAG, "Disabled subID: " + subInfo.getSubscriptionId());
+        boolean hasCurrentSubscription = currentIndex < subscriptions.size();
+        int nextIndex = hasCurrentSubscription ? (currentIndex + 1) % subscriptions.size() : 0;
+        int nextSubId = subscriptions.get(nextIndex).getSubscriptionId();
+        TelephonyManager next = mTelephonyManager.createForSubscriptionId(nextSubId);
+        int reason = TelephonyManager.DATA_ENABLED_REASON_USER;
+        boolean dataEnabled = hasCurrentSubscription
+                && mTelephonyManager.createForSubscriptionId(currentSubId)
+                        .isDataEnabledForReason(reason);
+        boolean wasEnabled = hasCurrentSubscription && next.isDataEnabledForReason(reason);
+        if (!canSwitchDataSubscription(currentSubId, nextSubId, hasCurrentSubscription)) {
+            return;
+        }
+
+        boolean updateData = dataEnabled != wasEnabled;
+        boolean confirmed = false;
+        try {
+            if (updateData) {
+                // Carry the user preference over before making the new SIM the default.
+                next.setDataEnabledForReason(reason, dataEnabled);
+                if (!canSwitchDataSubscription(currentSubId, nextSubId, hasCurrentSubscription)) {
+                    return;
                 }
             }
+            mSubscriptionManager.setDefaultDataSubId(nextSubId);
+            confirmed = SubscriptionManager.getDefaultDataSubscriptionId() == nextSubId;
+            if (confirmed) {
+                Settings.Global.putInt(mContext.getContentResolver(), SETTING_USER_PREF_DATA_SUB,
+                        nextSubId);
+            } else {
+                Log.w(TAG, "Default data SIM change was not confirmed");
+            }
+        } finally {
+            if (updateData && !confirmed) {
+                restoreDataPreference(next, nextSubId, wasEnabled);
+            }
+        }
+    }
+
+    private boolean canSwitchDataSubscription(int currentSubId, int nextSubId,
+            boolean hadCurrentSubscription) {
+        return (!hadCurrentSubscription || mSubscriptionManager.isActiveSubscriptionId(currentSubId))
+                && mSubscriptionManager.isActiveSubscriptionId(nextSubId)
+                && SubscriptionManager.getDefaultDataSubscriptionId() == currentSubId
+                && mTelephonyManager.getCallState() == TelephonyManager.CALL_STATE_IDLE;
+    }
+
+    private void restoreDataPreference(TelephonyManager next, int nextSubId, boolean wasEnabled) {
+        try {
+            int observedSubId = SubscriptionManager.getDefaultDataSubscriptionId();
+            // An invalid read can mean the service is unavailable. Avoid changing a SIM
+            // that may already be the default.
+            if (SubscriptionManager.isValidSubscriptionId(observedSubId)
+                    && observedSubId != nextSubId
+                    && mSubscriptionManager.isActiveSubscriptionId(nextSubId)) {
+                next.setDataEnabledForReason(TelephonyManager.DATA_ENABLED_REASON_USER, wasEnabled);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Couldn't restore the destination SIM's data preference", e);
         }
     }
 }
