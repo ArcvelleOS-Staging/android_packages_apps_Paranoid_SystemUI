@@ -140,16 +140,16 @@ public class CaffeineTile extends QSTileImpl<BooleanState> {
 
     @Override
     protected void handleLongClick(@Nullable Expandable expandable) {
-        // Set duration to infinity on long click
-        int infinityIndex = DURATIONS.length - 1;
-        if (mLastClickTime == infinityIndex) {
-            // Already at infinity
-            return;
-        }
-        mDuration = infinityIndex;
-        startCountDown(DURATIONS[mDuration]);
-        if (!mWakeLock.isHeld()) {
-            mWakeLock.acquire();
+        int unlimitedIndex = DURATIONS.length - 1;
+        if (mWakeLock.isHeld() && mDuration == unlimitedIndex) {
+            mWakeLock.release();
+            stopCountDown();
+        } else {
+            mDuration = unlimitedIndex;
+            startCountDown(DURATIONS[mDuration]);
+            if (!mWakeLock.isHeld()) {
+                mWakeLock.acquire();
+            }
         }
         mLastClickTime = SystemClock.elapsedRealtime();
         refreshState();
