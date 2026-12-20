@@ -52,6 +52,10 @@ public class CaffeineTile extends QSTileImpl<BooleanState> {
     public static final String TILE_SPEC = "caffeine";
 
     private final Icon mIcon = ResourceIcon.get(R.drawable.ic_qs_caffeine);
+    private final Icon mIcon5m = ResourceIcon.get(R.drawable.ic_qs_caffeine_on_5m);
+    private final Icon mIcon10m = ResourceIcon.get(R.drawable.ic_qs_caffeine_on_10m);
+    private final Icon mIcon30m = ResourceIcon.get(R.drawable.ic_qs_caffeine_on_30m);
+    private final Icon mIconInf = ResourceIcon.get(R.drawable.ic_qs_caffeine_on_inf);
 
     private final PowerManager.WakeLock mWakeLock;
     private int mSecondsRemaining;
@@ -210,6 +214,13 @@ public class CaffeineTile extends QSTileImpl<BooleanState> {
         state.icon = mIcon;
         state.label = mContext.getString(R.string.quick_settings_caffeine_label);
         if (state.value) {
+            state.icon = switch (DURATIONS[mDuration]) {
+                case 5 * 60 -> mIcon5m;
+                case 10 * 60 -> mIcon10m;
+                case 30 * 60 -> mIcon30m;
+                case -1 -> mIconInf;
+                default -> mIcon;
+            };
             state.secondaryLabel = formatValueWithRemainingTime();
             state.contentDescription =  mContext.getString(
                     R.string.accessibility_quick_settings_caffeine_on);
