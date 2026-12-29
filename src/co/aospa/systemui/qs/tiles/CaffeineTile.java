@@ -214,7 +214,10 @@ public class CaffeineTile extends QSTileImpl<BooleanState> {
         state.icon = mIcon;
         state.label = mContext.getString(R.string.quick_settings_caffeine_label);
         if (state.value) {
-            state.icon = switch (DURATIONS[mDuration]) {
+            // The countdown can finish between the request and this state refresh.
+            int index = mDuration;
+            int seconds = index >= 0 && index < DURATIONS.length ? DURATIONS[index] : 0;
+            state.icon = switch (seconds) {
                 case 5 * 60 -> mIcon5m;
                 case 10 * 60 -> mIcon10m;
                 case 30 * 60 -> mIcon30m;
