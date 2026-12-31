@@ -17,12 +17,10 @@
 
 package co.aospa.systemui.qs.tiles;
 
-import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
-import android.media.AudioManager;
-import android.provider.Settings;
 import android.service.quicksettings.Tile;
 
 import androidx.annotation.Nullable;
@@ -48,8 +46,6 @@ public class VolumeTile extends QSTileImpl<BooleanState> {
 
     public static final String TILE_SPEC = "volume_panel";
 
-    private static final Intent SOUND_SETTINGS = new Intent(Settings.Panel.ACTION_VOLUME);
-
     @Inject
     public VolumeTile(
             QSHost host,
@@ -69,18 +65,27 @@ public class VolumeTile extends QSTileImpl<BooleanState> {
     @Override
     protected void handleClick(@Nullable Expandable expandable) {
         AudioManager am = mContext.getSystemService(AudioManager.class);
-        am.adjustVolume(AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI);
+        if (am != null) {
+            am.adjustVolume(AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI);
+        }
     }
 
     @Override
+    protected void handleLongClick(@Nullable Expandable expandable) {
+        // Both gestures request the system bar without changing the volume.
+        handleClick(expandable);
+    }
+
+    @Override
+    @Nullable
     public Intent getLongClickIntent() {
-        return SOUND_SETTINGS;
+        return null;
     }
 
     @Override
     protected void handleUpdateState(BooleanState state, Object arg) {
         state.label = mContext.getString(R.string.quick_settings_volume_panel_label);
-        state.icon = ResourceIcon.get(R.drawable.ic_qs_volume_panel); // TODO needs own icon
+        state.icon = ResourceIcon.get(R.drawable.ic_qs_volume_panel);
         state.state = Tile.STATE_ACTIVE;
     }
 
